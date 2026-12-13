@@ -1,5 +1,13 @@
 #pragma once
 
+/*
+    xxHash reads keys with GCC by default as `unsigned long long` (method 1), while the
+    uint64_t keys are `unsigned long`: a strict aliasing violation, and GCC -O3 drops the
+    stores of inlined keys. memcpy (method 0) is as fast with current compilers.
+*/
+#ifndef XXH_FORCE_MEMORY_ACCESS
+#define XXH_FORCE_MEMORY_ACCESS 0
+#endif
 #include <xxh3.h>
 
 namespace pthash {

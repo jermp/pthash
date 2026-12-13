@@ -1,0 +1,53 @@
+name: Test
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    name: Test (${{ matrix.compiler }}, bucket_id ${{ matrix.bucket_id }} bits)
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ gcc, clang ]
+        bucket_id: [ 32, 64 ]
+        include:
+          - compiler: gcc
+            cxx: g++
+          - compiler: clang
+            cxx: clang++
+          - bucket_id: 32
+            large_bucket_id: Off
+          - bucket_id: 64
+            large_bucket_id: On
+            define: -DPTHASH_ENABLE_LARGE_BUCKET_ID_TYPE
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Run CMake
+      run: >
+        cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+        -DPTHASH_USE_SANITIZERS=On
+        -DPTHASH_ENABLE_LARGE_BUCKET_ID_TYPE=${{ matrix.large_bucket_id }}
+
+    - name: Compilation
+      run: cmake --build build --parallel
+
+    - name: Tests
+      env:
+        UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      run: ctest --test-dir build --output-on-failure
+
+    - name: Compiled functions matrix
+      env:
+        CXX: ${{ matrix.cxx }}
+        CXXFLAGS: >-
+          -O1 -g -Wall -Wextra -Wno-missing-braces -Wno-unused-function -march=native
+          -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+          ${{ matrix.define }}
+      run: test/compiled_matrix.sh build/build

@@ -27,6 +27,7 @@ uses instead a parameter called "lambda", as described in the ESA paper.
 ### Features
 
 - Minimal and Non-Minimal Perfect Hash Functions
+- Compiled to C++ headers, with order-preserving lookups and false-positive detection
 - Space/Time Efficiency: fast lookup within compressed space
 - External-Memory Scaling
 - Multi-Threaded Construction
@@ -219,6 +220,35 @@ Some examples below.
 **Note**: you may need to write `zcat < foo.txt.gz | (...)` on Mac OSX.
 
 One caveat of this approach is that it is **not** possible to use `--check` nor benchmark query time because these two options need to re-iterate over the keys from the stream.
+
+Compiling Functions to C++ Headers
+-----
+
+With an output file ending in `.hpp`, or `--compile`, the `build` tool compiles the function to a C++ header,
+to include it in a program: no file to load at run-time, and no data file to install.
+
+	./build -n 1000000 -l 5 -a 0.97 -e D-D -b skew -q 0 --minimal -i keys.txt -o phf.hpp --ordered --keys phf.hpp
+
+The header defines, for `uint64_t` keys or `std::string_view` keys:
+
+- `uint64_t pthash_unordered_lookup(key)`: the position of the key, by the function.
+- `uint64_t pthash_lookup(key)`: the index of the key in the input, an order-preserving lookup.
+  With `--ordered`, or with `--keys-index file`, its index table (`key_index_table`) in a header or a binary file.
+- `uint64_t pthash_find(key)`: the position of the key, or `pthash_not_found` for keys not in the set,
+  i.e. the false-positives of the function.
+  With `--keys file`, its table of the keys (`key_table`), compressed: 64-bit keys in the bits of the largest key,
+  and strings concatenated with their offsets as Elias-Fano sequence.
+
+The data structures are static images of their serialization in the header, aligned byte arrays,
+loaded at the start of the program with `essentials::load_from_memory()` as with `essentials::mmap()`:
+their arrays are not copied, and the lookups are as fast as of the loaded functions.
+So do not call the lookups from initializers of global variables of other translation units.
+The images have the byte order of the machine compiling them, as the serialized files.
+The functions `compile_header`, `compile_function`, `compile_index` and `compile_keys` of `include/compile.hpp`
+compile them in a program, see `src/example-c.cpp` and `src/example-inc.cpp`.
+
+The script `test/compiled_matrix.sh` tests all functions, encoders and bucketers compiled,
+and `script/run_static_benchmark.sh` compares their lookups to the loaded and the mapped functions.
 
 Benchmarks
 -----
