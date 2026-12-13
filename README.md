@@ -239,9 +239,10 @@ The header defines, for `uint64_t` keys or `std::string_view` keys:
   With `--keys file`, its table of the keys (`key_table`), compressed: 64-bit keys in the bits of the largest key,
   and strings concatenated with their offsets as Elias-Fano sequence.
 
-The data structures are static images of their serialization in the header, aligned 64-bit words,
-loaded at their first lookup with `essentials::load_from_memory()` as with `essentials::mmap()`:
-their arrays are not copied.
+The data structures are static images of their serialization in the header, aligned byte arrays,
+loaded at the start of the program with `essentials::load_from_memory()` as with `essentials::mmap()`:
+their arrays are not copied, and the lookups are as fast as of the loaded functions.
+So do not call the lookups from initializers of global variables of other translation units.
 The images have the byte order of the machine compiling them, as the serialized files.
 The functions `compile_header`, `compile_function`, `compile_index` and `compile_keys` of `include/compile.hpp`
 compile them in a program, see `src/example-c.cpp` and `src/example-inc.cpp`.

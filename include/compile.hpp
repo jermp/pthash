@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <cstring>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -14,10 +13,14 @@ namespace pthash {
 
 /*
     Compile functions to C++ headers: a function, and its tables of key_table.hpp, are
-    static images of their serialization, loaded by their first lookup with
+    static images of their serialization, loaded at the start of the program with
     essentials::load_from_memory, without copying their arrays.
     No loading of files, and the program needs no data files.
     The images have the byte order of the compiling machine, as the serialized files.
+    The images are arrays of unsigned char: their storage provides the objects of the
+    arrays of other types, else their access is UB, and miscompiled with strict aliasing.
+    The loaded objects are inline variables, not static variables of the lookups, which
+    cost a guard per lookup: so no lookups from initializers of other translation units.
 
     The generated functions, by their prefix (default "pthash"), with Key the type of the keys,
     uint64_t or std::string_view:
@@ -30,10 +33,9 @@ namespace pthash {
 
 /* the data structure of an image, the image must outlive it */
 template <typename T, size_t N>
-T load_image(uint64_t const (&image)[N]) {
+T load_image(unsigned char const (&image)[N]) {
     T data_structure;
-    essentials::load_from_memory(data_structure, reinterpret_cast<uint8_t const*>(image),
-                                 sizeof(image));
+    essentials::load_from_memory(data_structure, image, N);
     return data_structure;
 }
 
@@ -46,25 +48,22 @@ std::string key_parameter() {
     return std::is_same_v<Key, uint64_t> ? "const uint64_t key" : "const std::string_view key";
 }
 
-/* the serialization of data_structure as static array of 64-bit words */
+/* the serialization of data_structure as static array of bytes, and its loaded object */
 template <typename T>
-void image(std::ostream& os, std::string const& name, T const& data_structure) {
+void image(std::ostream& os, std::string const& name, std::string const& type,
+           T const& data_structure) {
     std::ostringstream buffer;
     essentials::generic_saver saver(buffer);
     saver.visit(data_structure);
-    std::string bytes = buffer.str();
-    bytes.resize((bytes.size() + 7) / 8 * 8, '\0');
-    const uint64_t num_words = bytes.size() / 8;
-    os << "\nalignas(64) inline constexpr uint64_t " << name << "[" << num_words << "] = {";
-    const std::ios_base::fmtflags flags = os.flags();
-    os << std::hex;
-    for (uint64_t i = 0; i != num_words; ++i) {
-        uint64_t word;
-        std::memcpy(&word, bytes.data() + i * 8, sizeof(word));
-        os << (i % 4 == 0 ? "\n    " : " ") << "UINT64_C(0x" << word << "),";
+    const std::string bytes = buffer.str();
+    os << "\nalignas(64) inline constexpr unsigned char " << name << "_image[" << bytes.size()
+       << "] = {";
+    for (uint64_t i = 0; i != bytes.size(); ++i) {
+        os << (i % 24 == 0 ? "\n    " : "") << unsigned(uint8_t(bytes[i])) << ',';
     }
-    os.flags(flags);
-    os << "\n};\n";
+    os << "\n};\n"
+       << "inline const " << type << ' ' << name << " = pthash::load_image<" << type << ">("
+       << name << "_image);\n";
 }
 
 /* the declaration of the compiled function, for the tables in their own headers */
@@ -87,14 +86,11 @@ inline void compile_header(std::ostream& os, std::string const& description) {
 
 template <typename Key, typename Function>
 void compile_function(std::ostream& os, Function const& f, std::string const& prefix = "pthash") {
-    const std::string type = essentials::demangle(typeid(Function).name());
-    const std::string image = prefix + "_function_image";
-    compiler::image(os, image, f);
+    const std::string name = prefix + "_function";
+    compiler::image(os, name, essentials::demangle(typeid(Function).name()), f);
     os << "\ninline uint64_t " << prefix << "_unordered_lookup(" << compiler::key_parameter<Key>()
        << ") {\n"
-       << "    static const " << type << " f = pthash::load_image<" << type << ">(" << image
-       << ");\n"
-       << "    return f(key);\n"
+       << "    return " << name << "(key);\n"
        << "}\n";
 }
 
@@ -102,14 +98,12 @@ void compile_function(std::ostream& os, Function const& f, std::string const& pr
 template <typename Key>
 void compile_index(std::ostream& os, key_index_table const& index, std::string const& prefix,
                    bool declare_function) {
-    const std::string image = prefix + "_index_image";
+    const std::string name = prefix + "_index";
     if (declare_function) compiler::declare_function<Key>(os, prefix);
-    compiler::image(os, image, index);
+    compiler::image(os, name, "pthash::key_index_table", index);
     os << "\n/* order-preserving: the index of key in the input */\n"
        << "inline uint64_t " << prefix << "_lookup(" << compiler::key_parameter<Key>() << ") {\n"
-       << "    static const pthash::key_index_table index = "
-       << "pthash::load_image<pthash::key_index_table>(" << image << ");\n"
-       << "    return index[" << prefix << "_unordered_lookup(key)];\n"
+       << "    return " << name << '[' << prefix << "_unordered_lookup(key)];\n"
        << "}\n";
 }
 
@@ -117,19 +111,17 @@ void compile_index(std::ostream& os, key_index_table const& index, std::string c
 template <typename Key>
 void compile_keys(std::ostream& os, key_table<Key> const& keys, std::string const& prefix,
                   bool declare_function) {
-    const std::string type = "pthash::key_table<" +
-                             std::string(std::is_same_v<Key, uint64_t> ? "uint64_t" : "std::string") +
-                             ">";
-    const std::string image = prefix + "_keys_image";
+    const std::string type =
+        std::is_same_v<Key, uint64_t> ? "pthash::key_table<uint64_t>"
+                                      : "pthash::key_table<std::string>";
+    const std::string name = prefix + "_keys";
     if (declare_function) compiler::declare_function<Key>(os, prefix);
-    compiler::image(os, image, keys);
+    compiler::image(os, name, type, keys);
     os << "\ninline constexpr uint64_t " << prefix << "_not_found = UINT64_MAX;\n"
        << "\n/* the position of key, or " << prefix << "_not_found if key is not in the set */\n"
        << "inline uint64_t " << prefix << "_find(" << compiler::key_parameter<Key>() << ") {\n"
-       << "    static const " << type << " keys = pthash::load_image<" << type << ">(" << image
-       << ");\n"
        << "    const uint64_t p = " << prefix << "_unordered_lookup(key);\n"
-       << "    return keys.equals(p, key) ? p : " << prefix << "_not_found;\n"
+       << "    return " << name << ".equals(p, key) ? p : " << prefix << "_not_found;\n"
        << "}\n";
 }
 
