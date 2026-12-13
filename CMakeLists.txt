@@ -37,8 +37,9 @@ if (NOT TARGET PTHASH)
   target_link_libraries(PTHASH INTERFACE Threads::Threads)
 
   if (PTHASH_USE_SANITIZERS)
-    MESSAGE(STATUS "Using sanitizers. Compiling with flags: -fsanitize=address -fno-omit-frame-pointer")
-    target_compile_options(PTHASH INTERFACE -fsanitize=address -fno-omit-frame-pointer)
+    MESSAGE(STATUS "Using sanitizers. Compiling with flags: -fsanitize=address,undefined -fno-omit-frame-pointer")
+    target_compile_options(PTHASH INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(PTHASH INTERFACE -fsanitize=address,undefined)
   endif()
 
   MESSAGE(STATUS "Configuring the `bits` library:")
@@ -56,6 +57,19 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   target_link_libraries(build PRIVATE PTHASH CMD_LINE_PARSER)
   add_executable(example src/example.cpp)
   target_link_libraries(example PRIVATE PTHASH CMD_LINE_PARSER)
+
+  # compile a function to a C++ header, and include it
+  add_executable(example-c src/example-c.cpp)
+  target_link_libraries(example-c PRIVATE PTHASH CMD_LINE_PARSER)
+  add_custom_command(OUTPUT pthash-example.hpp pthash-example-keys.dat
+    COMMAND example-c
+    DEPENDS example-c)
+  add_executable(example-inc src/example-inc.cpp pthash-example.hpp)
+  target_include_directories(example-inc BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+  target_link_libraries(example-inc PRIVATE PTHASH)
+
+  enable_testing()
+  add_test(NAME example-inc COMMAND example-inc)
 
   file(GLOB TEST_SOURCES test/test_*.cpp)
   foreach(TEST_SRC ${TEST_SOURCES})

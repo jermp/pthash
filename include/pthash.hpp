@@ -5,3 +5,5 @@
 #include "single_phf.hpp"
 #include "partitioned_phf.hpp"
 #include "dense_partitioned_phf.hpp"
+#include "utils/key_table.hpp"
+#include "compile.hpp"

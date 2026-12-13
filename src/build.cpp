@@ -17,11 +17,36 @@ struct build_parameters {
     uint64_t num_queries;
     bool check;
     bool external_memory;
+    bool compile;
     std::string bucketer_type;
     std::string encoder_type;
     std::string input_filename;
     std::string output_filename;
+    std::string keys_index_filename;
+    std::string keys_filename;
 };
+
+static bool is_header(std::string const& filename) {
+    return filename.size() > 4 and filename.compare(filename.size() - 4, 4, ".hpp") == 0;
+}
+
+/* The tables of the keys, by the positions of f: in the compiled header of f, or in their own
+   file, a header or a binary file. */
+template <typename Iterator, typename Table, typename Compile>
+void save_table(Table const& table, std::string const& filename, std::string const& name,
+                build_parameters<Iterator> const& params, Compile compile) {
+    if (filename == params.output_filename and params.compile) {
+        std::ofstream out(filename, std::ios::app);
+        compile(out, false);
+    } else if (is_header(filename)) {
+        std::ofstream out(filename);
+        compile_header(out, name);
+        compile(out, true);
+    } else {
+        essentials::save(table, filename.c_str());
+    }
+    essentials::logger("saved the " + name + " to '" + filename + "'");
+}
 
 enum phf_type { single, partitioned, dense_partitioned };
 
@@ -126,10 +151,35 @@ void build_benchmark(Builder& builder, build_timings const& timings,
 
     result.print_line();
 
+    using Key = typename std::iterator_traits<Iterator>::value_type;
     if (params.output_filename != "") {
-        essentials::logger("saving data structure to disk...");
-        essentials::save(f, params.output_filename.c_str());
+        if (params.compile) {
+            essentials::logger("compiling data structure to '" + params.output_filename + "'...");
+            std::ofstream out(params.output_filename);
+            compile_header(out, essentials::demangle(typeid(Function).name()) + " of " +
+                                    std::to_string(f.num_keys()) + " keys");
+            compile_function<Key>(out, f);
+        } else {
+            essentials::logger("saving data structure to disk...");
+            essentials::save(f, params.output_filename.c_str());
+        }
         essentials::logger("DONE");
+    }
+    if (params.keys_index_filename != "") {
+        key_index_table index;
+        index.build(params.keys, params.num_keys, f);
+        save_table(index, params.keys_index_filename, "index table", params,
+                        [&](std::ostream& out, bool declare) {
+                            compile_index<Key>(out, index, "pthash", declare);
+                        });
+    }
+    if (params.keys_filename != "") {
+        key_table<Key> keys;
+        keys.build(params.keys, params.num_keys, f);
+        save_table(keys, params.keys_filename, "key table", params,
+                        [&](std::ostream& out, bool declare) {
+                            compile_keys<Key>(out, keys, "pthash", declare);
+                        });
     }
 }
 
@@ -354,6 +404,26 @@ void build(cmd_line_parser::parser const& parser, Iterator keys, uint64_t num_ke
     params.input_filename = parser.get<std::string>("input_filename");
     params.output_filename =
         (!parser.parsed("output_filename")) ? "" : parser.get<std::string>("output_filename");
+    params.compile = parser.get<bool>("compile") or is_header(params.output_filename);
+    if (params.compile and params.output_filename == "") params.output_filename = "pthash-phf.hpp";
+    params.keys_index_filename =
+        parser.get<bool>("ordered") ? params.output_filename
+        : parser.parsed("keys_index_filename") ? parser.get<std::string>("keys_index_filename")
+                                               : "";
+    params.keys_filename =
+        parser.parsed("keys_filename") ? parser.get<std::string>("keys_filename") : "";
+    for (auto const& filename : {params.keys_index_filename, params.keys_filename}) {
+        if (filename != "" and filename == params.output_filename and !params.compile) {
+            std::cerr << "the tables of the keys can be appended only to a compiled function, "
+                         "use --compile or a .hpp output file"
+                      << std::endl;
+            return;
+        }
+    }
+    if (parser.get<bool>("ordered") and params.output_filename == "") {
+        std::cerr << "--ordered needs an output file, use -o or --compile" << std::endl;
+        return;
+    }
     params.external_memory = parser.get<bool>("external_memory");
     params.check = parser.get<bool>("check");
     params.num_queries = parser.get<uint64_t>("num_queries");
@@ -477,8 +547,19 @@ int main(int argc, char** argv) {
                "keys will be used as input. "
                "If, instead, the filename is '-', then input is read from standard input.",
                "-i", OPTIONAL);
-    parser.add("output_filename", "Output file name where the function will be serialized.", "-o",
-               OPTIONAL);
+    parser.add("output_filename",
+               "Output file name where the function will be serialized, or compiled to a C++ "
+               "header if it ends with '.hpp'.",
+               "-o", OPTIONAL);
+    parser.add("keys_index_filename",
+               "Output file name for the index table of the keys, for the order-preserving lookup "
+               "of the index of a key in the input. A C++ header if it ends with '.hpp', else a "
+               "binary file.",
+               "--keys-index", OPTIONAL);
+    parser.add("keys_filename",
+               "Output file name for the table of the keys, compressed, to find only the keys in "
+               "the set. A C++ header if it ends with '.hpp', else a binary file.",
+               "--keys", OPTIONAL);
     parser.add("tmp_dir",
                "Temporary directory used for building in external memory. Default is directory '" +
                    constants::default_tmp_dirname + "'.",
@@ -488,6 +569,15 @@ int main(int argc, char** argv) {
 
     constexpr bool BOOLEAN = true;
     parser.add("minimal", "Build a minimal PHF (MPHF).", "--minimal", OPTIONAL, BOOLEAN);
+    parser.add("compile",
+               "Compile the function to a C++ header, with the function "
+               "pthash_unordered_lookup(key). Without -o to 'pthash-phf.hpp'.",
+               "--compile", OPTIONAL, BOOLEAN);
+    parser.add("ordered",
+               "Compile also the index table of the keys into the header, with the "
+               "order-preserving function pthash_lookup(key).",
+               "--ordered", OPTIONAL, BOOLEAN);
+    parser.add("version", "Print the version and exit.", "--version", OPTIONAL, BOOLEAN);
     parser.add("dense_partitioning", "Activate dense partitioning.", "--dense", OPTIONAL, BOOLEAN);
     parser.add("external_memory", "Build the function in external memory.", "--external", OPTIONAL,
                BOOLEAN);
@@ -499,14 +589,20 @@ int main(int argc, char** argv) {
                "--cache-input", OPTIONAL, BOOLEAN);
 
     if (!parser.parse()) return 1;
+    if (parser.get<bool>("version")) {
+        std::cout << "pthash 2.0.0" << std::endl;
+        return 0;
+    }
 
-    if (parser.parsed("input_filename") and                                 //
-        parser.get<std::string>("input_filename") == "-" and                //
-        parser.get<bool>("external_memory") and parser.get<bool>("check"))  //
+    if (parser.parsed("input_filename") and                   //
+        parser.get<std::string>("input_filename") == "-" and  //
+        parser.get<bool>("external_memory") and
+        (parser.get<bool>("check") or parser.get<bool>("ordered") or
+         parser.parsed("keys_index_filename") or parser.parsed("keys_filename")))  //
     {
         std::cerr << "--input_filename '-' (stdin input) in combination with --external can be "
-                     "used only without --check (lookup time cannot be measured either since "
-                     "input is only read once)"
+                     "used only without --check, --ordered, --keys-index and --keys (lookup time "
+                     "cannot be measured either since input is only read once)"
                   << std::endl;
         return 1;
     }
