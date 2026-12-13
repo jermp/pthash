@@ -280,7 +280,7 @@ void merge_multiple_blocks(std::vector<Pairs> const& pairs_blocks, Merger& merge
     }
 
     // merge
-    for (uint64_t i = 0; (PTHASH_LIKELY(idx_heap.size())); ++i, advance_heap_head()) {
+    for (; PTHASH_LIKELY(idx_heap.size()); advance_heap_head()) {
         bucket_payload_pair pair = (*iterators[idx_heap[0]]);
 
         if (pair.bucket_id == bucket_id) {
