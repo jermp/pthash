@@ -56,12 +56,16 @@ int main(int argc, char** argv) {
                   sizeof(pthash_function_image));
     }
 
+    /* the static function is loaded before main(): time its loading again */
     timer t;
     t.start();
-    uint64_t p = pthash_unordered_lookup(keys[0]);  // constructs the static function
+    {
+        FUNCTION_TYPE image_loaded = pthash::load_image<FUNCTION_TYPE>(pthash_function_image);
+        uint64_t p = image_loaded(keys[0]);
+        essentials::do_not_optimize_away(p);
+    }
     t.stop();
-    essentials::do_not_optimize_away(p);
-    const double static_init = t.elapsed();
+    const double static_load = t.elapsed();
 
     FUNCTION_TYPE loaded;
     t.reset();
@@ -88,7 +92,9 @@ int main(int argc, char** argv) {
     }
     for (auto key : keys) {
         if (loaded(key) != pthash_unordered_lookup(key) or mapped(key) != loaded(key)) {
-            std::cerr << "ERROR: different positions of key " << key << '\n';
+            std::cerr << "ERROR: different positions of key " << key << ": static "
+                      << pthash_unordered_lookup(key) << ", loaded " << loaded(key)
+                      << ", mapped " << mapped(key) << '\n';
             return 1;
         }
     }
@@ -97,7 +103,7 @@ int main(int argc, char** argv) {
     std::cout << std::fixed << "{\"static_nanosec_per_key\": " << best_static
               << ", \"load_nanosec_per_key\": " << best_load
               << ", \"mmap_nanosec_per_key\": " << best_mmap
-              << ", \"static_init_nanosec\": " << static_init << ", \"load_nanosec\": " << load
+              << ", \"static_load_nanosec\": " << static_load << ", \"load_nanosec\": " << load
               << ", \"mmap_nanosec\": " << mmap << "}\n";
     return 0;
 }
