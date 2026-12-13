@@ -89,16 +89,16 @@ awk 'BEGIN { for (i = 0; i < 20000; i++) printf "key-%d-%08x\n", i, (i * 2654435
     > "$WORK/strings.txt"
 
 for type in $TYPES; do
+    # bucketer:encoders: all encoders with one bucketer, and the other bucketers
     if [ "$type" = dense ]; then
-        encoders="C C-int D D-int R R-int EF"
-        variants="opt:$encoders uniform:D-int skew:D-int"
+        variants="opt:C,C-int,D,D-int,R,R-int,EF uniform:D-int skew:D-int"
     else
-        encoders="C C-C D D-D R R-R EF PC"
-        variants="skew:$encoders uniform:D-D opt:D-D"
+        variants="skew:C,C-C,D,D-D,R,R-R,EF,PC uniform:D-D opt:D-D"
     fi
     for variant in $variants; do
         bucketer=${variant%%:*}
-        for encoder in ${variant#*:}; do
+        encoders=${variant#*:}
+        for encoder in ${encoders//,/ }; do
             for minimal in 1 0; do
                 for keys in uint64 string; do
                     for tables in appended separate; do
